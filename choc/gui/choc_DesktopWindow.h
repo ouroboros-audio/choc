@@ -641,12 +641,6 @@ namespace detail
         return RGB(25, 25, 25);
     }
 
-    inline HBRUSH getDefaultWindowBrush()
-    {
-        static HBRUSH brush = CreateSolidBrush(getDefaultWindowColour());
-        return brush;
-    }
-
     inline void paintWindowBackground(HWND hwnd, HDC dc)
     {
         if (!dc)
@@ -654,7 +648,9 @@ namespace detail
 
         RECT r{};
         GetClientRect(hwnd, &r);
-        FillRect(dc, &r, getDefaultWindowBrush());
+        auto brush = reinterpret_cast<HBRUSH> (GetClassLongPtrW (hwnd, GCLP_HBRBACKGROUND));
+        if (brush != nullptr)
+            FillRect (dc, &r, brush);
     }
 }
 
@@ -699,7 +695,10 @@ struct WindowClass
 {
     WindowClass (std::wstring name, WNDPROC wndProc)
     {
-        name += std::to_wstring (static_cast<uint32_t> (GetTickCount()));
+        // The tick count isn't unique for objects created in quick succession, but the address
+        // of this object is, even when there are multiple DLLs using this code in the process.
+        name += std::to_wstring (static_cast<uint32_t> (GetTickCount()))
+                  + L"_" + std::to_wstring (reinterpret_cast<uintptr_t> (this));
 
         moduleHandle = GetModuleHandle (nullptr);
         auto icon = (HICON) LoadImage (moduleHandle, IDI_APPLICATION, IMAGE_ICON,
@@ -716,15 +715,19 @@ struct WindowClass
         wc.hIcon = icon;
         wc.hIconSm = icon;
         wc.lpfnWndProc = wndProc;
-        wc.hbrBackground = detail::getDefaultWindowBrush();
+        // Windows deletes the class brush on unregister, so each class needs its own.
+        wc.hbrBackground = CreateSolidBrush (detail::getDefaultWindowColour());
 
         classAtom = (LPCWSTR) (uintptr_t) RegisterClassExW (&wc);
+        if (classAtom == nullptr && wc.hbrBackground != nullptr)
+            DeleteObject (wc.hbrBackground);
         CHOC_ASSERT (classAtom != 0);
     }
 
     ~WindowClass()
     {
-        UnregisterClassW (classAtom, moduleHandle);
+        if (classAtom != nullptr)
+            UnregisterClassW (classAtom, moduleHandle);
     }
 
     HWNDHolder createWindow (DWORD style, int w, int h, void* userData)
